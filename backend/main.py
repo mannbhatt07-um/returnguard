@@ -1,5 +1,6 @@
 from fastapi import FastAPI,HTTPException
 from pydantic import BaseModel
+from typing import Literal
 
 app = FastAPI(title="ReturnGuard API")
 
@@ -35,6 +36,19 @@ class returncreate(BaseModel):
     order_id:int
     reason_text:str
 
+class returnresponse(BaseModel):
+    id:int
+    order_id:int
+    user_id:int
+    reason_text:str
+    risk_score:int
+    status:str
+
+
+class AnalystDecision(BaseModel):
+    decision: Literal["approved", "rejected"]
+    note: str | None=None
+
 @app.get("/health")
 def health_check():
     return {"status":"ok","service":"ReturnGuard"}
@@ -66,3 +80,18 @@ def create_return(payload:returncreate):
     mock_returns.append(new_return)
     return new_return
 
+@app.patch("/returns/{return_id}/decision", response_model=returnresponse)
+def decide_return(return_id: int, payload: AnalystDecision):
+    for item in mock_returns:
+        if item["id"] == return_id:
+            # Guardrail: prevent overwriting an already finalized claim
+            if item["status"] in ("approved", "rejected", "auto_approved"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Claim is already finalized with status '{item['status']}'",
+                )
+
+            item["status"] = payload.decision
+            return item
+
+    raise HTTPException(status_code=404, detail="Return request not found")
