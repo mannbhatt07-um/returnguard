@@ -1,35 +1,14 @@
-from fastapi import FastAPI,HTTPException
+from fastapi import Depends,FastAPI,HTTPException
 from pydantic import BaseModel
 from typing import Literal
+from sqlmodel import Session,select
+
+from database import get_session
+from models import ReturnRequest
 
 app = FastAPI(title="ReturnGuard API")
 
-mock_returns=[
-    {
-    "id":1,
-    "user_id":1,
-    "order_id":1,
-    "reason_text":"Size is too fit,expecting standard refund",
-    "risk_score":12,
-    "status":"auto_approved",
-    },
-    {
-        "id":2,
-        "user_id":2,
-        "order_id":1,
-        "reason_text":"Left earbud stopped charging",
-        "risk_score":68,
-        "status":"needs_human_review",
-    },
-    {
-        "id":3,
-        "user_id":5,
-        "order_id":2,
-        "reason_text":"Screen has dead pixels in top left corner",
-        "risk_score":95,
-        "status":"needs_human_review",
-    },
-]
+
 
 class returncreate(BaseModel):
     user_id:int
@@ -54,44 +33,61 @@ def health_check():
     return {"status":"ok","service":"ReturnGuard"}
 
 @app.get("/returns")
-def list_returns(status:str | None=None , limit:int=10):
-    results=mock_returns
+def list_returns(
+    status: str | None = None,
+    limit: int = 10,
+    session: Session = Depends(get_session),
+):
+    statement = select(ReturnRequest)
+
     if status is not None:
-        results={r for r in results if r["status"]==status}
-        return results[:limit]
+        statement = statement.where(ReturnRequest.status == status)
+
+    statement = statement.limit(limit)
+    return session.exec(statement).all()
+
 
 @app.get("/returns/{return_id}")
-def get_return(return_id:int):
-    for item in mock_returns:
-        if item["id"]==return_id:
-            return item
-    raise HTTPException(status_code=404,detail="Return not found")
+def get_return(return_id: int, session: Session = Depends(get_session)):
+    item = session.get(ReturnRequest, return_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Return request not found")
+    return item
 
-@app.post("/returns",status_code=201)
-def create_return(payload:returncreate):
-    new_return={
-        "id":len(mock_returns)+1,
-        "user_id":payload.user.id,
-        "order_id":payload.order_id,
-        "reason_text":payload.reason.text,
-        "risk_score":0,
-        "status":"pending"
-    }
-    mock_returns.append(new_return)
+@app.post("/returns",status_code=201,response_model=returnresponse)
+def create_return(payload:returncreate,session:Session=Depends(get_session)):
+    new_return=ReturnRequest(
+        user_id=payload.user_id,
+        order_id=payload.order_id,
+        reason_text=payload.reason_text,
+        risk_score=0,
+        status="pending"
+    )
+    session.add(new_return)
+    session.commit()
+    session.refresh(new_return)
     return new_return
-
+    
 @app.patch("/returns/{return_id}/decision", response_model=returnresponse)
-def decide_return(return_id: int, payload: AnalystDecision):
-    for item in mock_returns:
-        if item["id"] == return_id:
-            # Guardrail: prevent overwriting an already finalized claim
-            if item["status"] in ("approved", "rejected", "auto_approved"):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Claim is already finalized with status '{item['status']}'",
-                )
+def decide_return(
+    return_id: int,
+    payload: AnalystDecision,
+    session: Session = Depends(get_session),
+):
+    item = session.get(ReturnRequest, return_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Return request not found")
 
-            item["status"] = payload.decision
-            return item
+    if item.status in ("approved", "rejected", "auto_approved"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Claim is already finalized with status '{item.status}'",
+        )
 
-    raise HTTPException(status_code=404, detail="Return request not found")
+    item.status = payload.decision
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return item
+    
+
