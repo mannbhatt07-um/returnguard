@@ -2,7 +2,7 @@ CREATE TABLE users (
     id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email VARCHAR(255) NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    role VARCHAR(20) NOT NULL CHECK(role IN ('customer','fraud_analyst')),
+    role VARCHAR(20) NOT NULL CHECK(role IN ('customer','analyst')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
