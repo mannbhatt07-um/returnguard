@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
-from sqlmodel import Field,SQLModel
+from sqlmodel import Field, SQLModel
 
 class User(SQLModel,table=True):
     __tablename__="users"
@@ -39,5 +39,5 @@ class AgentAuditLog(SQLModel,table=True):
     decision:str
     rationale:str
     token_cost_usd:Decimal=Field(default=Decimal("0.00000"))
-    created_at:datetime | None=Field(default=None)
+    created_at:datetime=Field(default_factory=lambda: datetime.now(timezone.utc))
 

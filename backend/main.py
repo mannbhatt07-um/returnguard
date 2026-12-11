@@ -1,9 +1,17 @@
+import sys
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel
+from pydantic import BaseModel, Field as PydanticField
 from sqlmodel import Session, select
+
+_BACKEND_DIR = str(Path(__file__).resolve().parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
 
 from auth import (
     create_access_token,
@@ -13,10 +21,9 @@ from auth import (
     verify_password,
 )
 from database import get_session
-from models import Order, ReturnRequest, User
+from models import AgentAuditLog, Order, ReturnRequest, User
 
 app = FastAPI(title="ReturnGuard API")
-
 
 
 class UserCreate(BaseModel):
@@ -36,6 +43,22 @@ class Token(BaseModel):
     token_type: str
 
 
+class OrderCreate(BaseModel):
+    item_name: str
+    amount_inr: Decimal = PydanticField(gt=0)
+    delivered_at: datetime | None = None
+    return_window_days: int = PydanticField(default=14, ge=0)
+
+
+class OrderResponse(BaseModel):
+    id: int
+    user_id: int
+    item_name: str
+    amount_inr: Decimal
+    delivered_at: datetime
+    return_window_days: int
+
+
 class ReturnCreate(BaseModel):
     order_id: int
     reason_text: str
@@ -48,6 +71,7 @@ class ReturnResponse(BaseModel):
     reason_text: str
     risk_score: int
     status: str
+    langgraph_thread_id: str | None = None
 
 
 class AnalystDecision(BaseModel):
@@ -55,6 +79,17 @@ class AnalystDecision(BaseModel):
     notes: str | None = None
 
 
+class AuditLogResponse(BaseModel):
+    id: int
+    return_request_id: int
+    reviewed_by: int | None
+    node_name: str
+    model_version: str | None
+    policy_version: str
+    decision: str
+    rationale: str
+    token_cost_usd: Decimal
+    created_at: datetime | None
 
 
 @app.post("/auth/register", status_code=201, response_model=UserResponse)
@@ -79,7 +114,6 @@ def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     session: Session = Depends(get_session),
 ):
-   
     user = session.exec(select(User).where(User.email == form_data.username)).first()
     if not user or not verify_password(form_data.password, user.password_hash):
         raise HTTPException(
@@ -92,11 +126,41 @@ def login(
     return {"access_token": access_token, "token_type": "bearer"}
 
 
-
-
 @app.get("/health")
 def health_check():
     return {"status": "ok", "service": "returnguard"}
+
+
+@app.get("/orders", response_model=list[OrderResponse])
+def list_orders(
+    limit: int = 20,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    statement = select(Order)
+    if current_user.role != "analyst":
+        statement = statement.where(Order.user_id == current_user.id)
+    statement = statement.limit(limit)
+    return session.exec(statement).all()
+
+
+@app.post("/orders", status_code=201, response_model=OrderResponse)
+def create_order(
+    payload: OrderCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    new_order = Order(
+        user_id=current_user.id,
+        item_name=payload.item_name,
+        amount_inr=payload.amount_inr,
+        delivered_at=payload.delivered_at or datetime.now(timezone.utc),
+        return_window_days=payload.return_window_days,
+    )
+    session.add(new_order)
+    session.commit()
+    session.refresh(new_order)
+    return new_order
 
 
 @app.get("/returns", response_model=list[ReturnResponse])
@@ -130,6 +194,12 @@ def create_return(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
+    if current_user.role != "analyst" and order.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot create return for another user's order",
+        )
+
     new_return = ReturnRequest(
         order_id=payload.order_id,
         user_id=current_user.id,
@@ -161,7 +231,41 @@ def decide_return(
         )
 
     item.status = payload.decision
+    audit_entry = AgentAuditLog(
+        return_request_id=item.id,
+        reviewed_by=current_user.id,
+        node_name="human_approval_node",
+        model_version=None,
+        policy_version="v1.0",
+        decision=payload.decision,
+        rationale=payload.notes or f"Manually {payload.decision} by {current_user.email}",
+    )
     session.add(item)
+    session.add(audit_entry)
     session.commit()
     session.refresh(item)
     return item
+
+
+@app.get("/returns/{return_id}/audit-logs", response_model=list[AuditLogResponse])
+def list_return_audit_logs(
+    return_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    item = session.get(ReturnRequest, return_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Return request not found")
+
+    if current_user.role != "analyst" and item.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view audit logs for this return request",
+        )
+
+    statement = (
+        select(AgentAuditLog)
+        .where(AgentAuditLog.return_request_id == return_id)
+        .order_by(AgentAuditLog.id)
+    )
+    return session.exec(statement).all()

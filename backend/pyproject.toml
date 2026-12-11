@@ -13,3 +13,11 @@ dependencies = [
     "python-multipart>=0.0.34",
     "sqlmodel>=0.0.50",
 ]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]
+[tool.pytest.ini_options]
+pythonpath = ["."]
