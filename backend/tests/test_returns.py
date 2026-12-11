@@ -79,7 +79,7 @@ def seeded_data_fixture(session: Session):
         "customer": customer,
         "analyst": analyst,
         "order_id": order.id,
-        "return_id": return_req.id,
+        "return_request_id": return_req.id,
     }
 
 
@@ -100,20 +100,20 @@ def test_health_check(client: TestClient):
 
 
 def test_unauthenticated_decision_returns_401(client: TestClient, seeded_data: dict):
-    return_id = seeded_data["return_id"]
+    return_request_id = seeded_data["return_request_id"]
     response = client.patch(
-        f"/returns/{return_id}/decision",
+        f"/returns/{return_request_id}/decision",
         json={"decision": "approved", "notes": "No token"},
     )
     assert response.status_code == 401
 
 
 def test_customer_cannot_decide_return_returns_403(client: TestClient, seeded_data: dict):
-    return_id = seeded_data["return_id"]
+    return_request_id = seeded_data["return_request_id"]
     headers = get_auth_headers(client, "customer@test.com")
 
     response = client.patch(
-        f"/returns/{return_id}/decision",
+        f"/returns/{return_request_id}/decision",
         headers=headers,
         json={"decision": "approved", "notes": "Self-approval attempt"},
     )
@@ -124,12 +124,12 @@ def test_customer_cannot_decide_return_returns_403(client: TestClient, seeded_da
 def test_analyst_can_approve_return_and_creates_audit_log(
     client: TestClient, session: Session, seeded_data: dict
 ):
-    return_id = seeded_data["return_id"]
+    return_request_id = seeded_data["return_request_id"]
     analyst = seeded_data["analyst"]
     headers = get_auth_headers(client, "analyst@test.com")
 
     response = client.patch(
-        f"/returns/{return_id}/decision",
+        f"/returns/{return_request_id}/decision",
         headers=headers,
         json={"decision": "approved", "notes": "Verified photo evidence"},
     )
@@ -137,7 +137,7 @@ def test_analyst_can_approve_return_and_creates_audit_log(
     assert response.json()["status"] == "approved"
 
     audit_logs = session.exec(
-        select(AgentAuditLog).where(AgentAuditLog.return_request_id == return_id)
+        select(AgentAuditLog).where(AgentAuditLog.return_request_id == return_request_id)
     ).all()
     assert len(audit_logs) == 1
     assert audit_logs[0].reviewed_by == analyst.id
@@ -146,7 +146,7 @@ def test_analyst_can_approve_return_and_creates_audit_log(
     assert audit_logs[0].decision == "approved"
     assert audit_logs[0].rationale == "Verified photo evidence"
 
-    logs_resp = client.get(f"/returns/{return_id}/audit-logs", headers=headers)
+    logs_resp = client.get(f"/returns/{return_request_id}/audit-logs", headers=headers)
     assert logs_resp.status_code == 200
     logs_json = logs_resp.json()
     assert len(logs_json) == 1
@@ -155,18 +155,18 @@ def test_analyst_can_approve_return_and_creates_audit_log(
 
 
 def test_duplicate_decision_returns_400(client: TestClient, seeded_data: dict):
-    return_id = seeded_data["return_id"]
+    return_request_id = seeded_data["return_request_id"]
     headers = get_auth_headers(client, "analyst@test.com")
 
     first = client.patch(
-        f"/returns/{return_id}/decision",
+        f"/returns/{return_request_id}/decision",
         headers=headers,
         json={"decision": "rejected", "notes": "Outside return window"},
     )
     assert first.status_code == 200
 
     second = client.patch(
-        f"/returns/{return_id}/decision",
+        f"/returns/{return_request_id}/decision",
         headers=headers,
         json={"decision": "approved", "notes": "Second attempt"},
     )
