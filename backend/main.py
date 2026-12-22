@@ -17,10 +17,12 @@ from auth import (
 from database import get_session
 from models import AgentAuditLog, Order, ReturnRequest, User
 
+from agent import POLICY_VERSION, run_policy_triage
+
 app = FastAPI(title="ReturnGuard API")
 
 
-# --- Pydantic Schemas ---
+
 
 class UserCreate(BaseModel):
     email: str
@@ -84,7 +86,6 @@ class AuditLogResponse(BaseModel):
     rationale: str | None = None
 
 
-# --- Auth Endpoints ---
 
 @app.post("/auth/register", status_code=201, response_model=UserResponse)
 def register_user(payload: UserCreate, session: Session = Depends(get_session)):
@@ -201,18 +202,35 @@ def create_return(
             detail="A return request already exists for this order",
         )
 
+    triage = run_policy_triage(
+        amount_inr=order.amount_inr,
+        delivered_at=order.delivered_at,
+        return_window_days=order.return_window_days,
+        reason_text=payload.reason_text,
+    )
+
     new_return = ReturnRequest(
         order_id=payload.order_id,
         user_id=current_user.id,
         reason_text=payload.reason_text,
-        risk_score=0,
-        status="pending",
+        risk_score=triage["risk_score"],
+        status=triage["decision"],
     )
     session.add(new_return)
+    session.flush()
+
+    audit_entry = AgentAuditLog(
+        return_request_id=new_return.id,
+        reviewed_by=None,
+        node_name="policy_eval_node",
+        policy_version=POLICY_VERSION,
+        decision=triage["decision"],
+        rationale=triage["rationale"],
+    )
+    session.add(audit_entry)
     session.commit()
     session.refresh(new_return)
     return new_return
-
 
 @app.patch("/returns/{return_request_id}/decision", response_model=ReturnResponse)
 def decide_return(
